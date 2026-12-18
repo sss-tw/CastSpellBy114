@@ -4,6 +4,12 @@
 > 让插件 / 宏能通过游戏**原装**的 `CastSpellByName` 真实施法。
 > 不修改客户端任何磁盘文件、不 hook、不改调用链——只持续按住一个 `.data` 全局值。
 
+## 演示
+
+<video src="https://github.com/sss-tw/CastSpellBy114/raw/main/demo.mp4" controls muted width="720"></video>
+
+> 若上方播放器未显示（取决于浏览器/渲染环境），点此直接观看：[demo.mp4](https://github.com/sss-tw/CastSpellBy114/raw/main/demo.mp4)
+
 ## 原理（一句话）
 
 1.14.2 客户端用污染机制拦截插件施法：被污染的执行（`/run`、插件代码）调用受保护的
