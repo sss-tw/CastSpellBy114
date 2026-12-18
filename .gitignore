@@ -1,0 +1,17 @@
+# build output
+/build/
+*.obj
+*.exe
+*.dll
+*.lib
+*.exp
+*.pdb
+*.ilk
+
+# dumps produced at runtime
+*.bin
+dump_*/
+
+# editor
+.vs/
+*.user

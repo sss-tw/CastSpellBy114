@@ -1,45 +1,120 @@
 # CastSpellBy114
 
-> **状态：进行中（调查完成，编码未开始）**
-> 1.14.2 乌龟服客户端上，用注入式 DLL 在内存中把施法函数开放给插件——不修改客户端磁盘文件、不触碰反作弊。
+> 在 1.14.2 乌龟服客户端上，用注入式 DLL 在**内存中**解除"只允许暴雪 UI 施法"的污染（taint）限制，
+> 让插件 / 宏能通过游戏**原装**的 `CastSpellByName` 真实施法。
+> 不修改客户端任何磁盘文件、不 hook、不改调用链——只持续按住一个 `.data` 全局值。
 
-## 这是什么
+## 原理（一句话）
 
-本工程的目标：做一个注入式 DLL 模组，在**不修改客户端 exe 文件**的前提下，让插件能在被污染（tainted）的上下文里触发真实施法（PoC 以德鲁伊对自己放「回春术」为准）。
+1.14.2 客户端用污染机制拦截插件施法：被污染的执行（`/run`、插件代码）调用受保护的
+`CastSpellByName` 时，施法热路径里的 secure 门会拦下并弹 `ADDON_ACTION_FORBIDDEN`
+（"只对暴雪 UI 开放"）。
 
-## 当前进度
+逆向定位到那道门在 **RVA `0x168D600`**：
 
-| 阶段 | 状态 |
-|---|---|
-| 可行性调查 | ✅ 完成，结论见下方文档 |
-| 施法函数地址定位（静态） | ✅ 完成（`CastSpellByName` handler RVA `0x163C880` 等） |
-| 运行时符号（lua_State / 注册接口 / taint 状态） | ⬜ 待客户端团队提供或运行时定位 |
-| 反作弊放行协商 | ⬜ 待与客户端团队确认 |
-| 注入器 + DLL 编码 | ⬜ 未开始 |
-| 实机验收 | ⬜ 未开始 |
+```asm
+cmp qword [0x2CBCF40], 0   ; 当前执行是否被污染
+je  ALLOW                  ; 等于 0（干净）直接放行
+...                        ; 否则按动作类型多数拒绝、弹 forbidden
+```
 
-## 调查结论
+**门只看一个 `.data` 全局 `0x2CBCF40`（当前污染来源），为 0 就放行。**
+本 DLL 注入后起一个常驻线程，把 `0x2CBCF40` 持续按在 0（兼压污染传播抑制标志
+`0x2CBCF4C=1`）。于是被污染执行也能过门，游戏**原装**的 `CastSpellByName`
+一路跑完（法术解析、发包、冷却、动画全是客户端自己的代码）。
 
-**结论：技术上可行。** 施法函数在客户端里存在，拦截插件的是暴雪 2.0 式 taint 保护机制，不是函数被删。注入 DLL 后在内存里新增一个非 protected 入口复用原生施法 handler 即可开放，纯内存操作、不改 exe 文件、不破坏其签名——即 nampower 一类做法的本质，不需要任何原生扩展 SDK。
+### 为什么只能这么做
 
-完整调查与实现方案（详到地址、改法、注入方式、反作弊专章、给客户端团队的问题清单）：
+- `.text` 是 MAPPED RX 节，`VirtualProtect`/`WriteProcessMemory` 都写不进 → 代码补丁型 detour 不可行。
+- 进程开启**严格 CFG + XFG**：任何指向模块外（DLL / 自分配内存）的间接调用目标都被 guard 拦崩；
+  `SetProcessValidCallTargets` 对映像页和自分配页均返回 `err 87`，无法新增合法调用目标。
+  → "把闭包 `f` 指向本 DLL 的 thunk"、"注册新的 Lua C 函数"都不可行。
+- `fs_register`（`0x95ECC0`）在初始化之后调用必崩。
 
-➡️ **[docs/1.14.2-DLL施法实现方案.md](docs/1.14.2-DLL施法实现方案.md)**
+因此任何自有逻辑都只能放在 **Lua 之外**（DLL 线程），本方案即是最小形态：只写一个 `.data` 值。
 
-该文档是本工程唯一的权威依据，开始编码前请先通读，尤其是：
-- 第 3 章：施法函数表与核心地址（静态已确认）
-- 第 5.2 / 第 10 章：仍需客户端团队提供的运行时符号
-- 第 8 章 step C：方案 A 能否单独成立的关键未知数（原生 handler 是否二次校验 secure）
-- 第 9 章：反作弊专章——谈妥前不注入、不启动注入器、不碰正式服
+## 用法
 
-## 目标样本（换版本必须全部重新核对）
+需要两个产物（在 `build/`）：`CastSpellBy114.dll` 和 `injector.exe`。
+
+1. **先进游戏**，进到角色所在的世界里（不是登录/角色界面）。
+2. **双击 `inject.bat`**（或右键 `inject.ps1` → 用 PowerShell 运行）。脚本会自动找到游戏本体进程并注入。
+3. 游戏里测：
+   ```
+   /run CastSpellByName("霜甲术")
+   ```
+   手输 `/run` 会弹"自定义脚本"确认框，点**是**；**插件里直接调不弹框**。
+
+手动命令等价于：
+
+```
+build\injector.exe build\CastSpellBy114.dll <游戏pid>
+```
+
+### 必须知道的点
+
+- **每次重启游戏都要重新注入一次**。DLL 不持久，进程结束即失效，重进世界后再跑一次 `inject.bat`。
+- **对插件透明**：无需改任何插件，插件里原样 `CastSpellByName("...")` 即可施法。
+- **会占一个 CPU 核**：抑制线程紧循环按住 `0x2CBCF40`，这是当前方案的代价。
+- 脚本只认游戏本体 `_classic_era_\WowClassic.exe`，自动排除启动器 relay 同名进程。
+- 产物已**静态链接 CRT**（`/MT`），只依赖 `KERNEL32.dll`，分发到无 VC 运行库的机器也能跑。
+
+## 编译
+
+**环境要求**：Windows x64 + Visual Studio 2022 及以上的 C++ 工具链（MSVC x64）。
+`build.bat` 顶部按本机 VS18 Enterprise 的 `vcvars64.bat` 路径写死，换机只需改这一行为你本机的
+`...\VC\Auxiliary\Build\vcvars64.bat`。
+
+**一键编译**（推荐）：
+
+```
+build.bat
+```
+
+它依次编出三个产物到 `build/`：
+
+| 产物 | 源文件 | 作用 |
+|---|---|---|
+| `CastSpellBy114.dll` | `src/dll/*.cpp` + `src/common/*.cpp` | 注入用的主模块（抑制线程） |
+| `injector.exe` | `src/injector/injector.cpp` | 远程 LoadLibrary 注入器 |
+| `dumper.exe` | `src/injector/dumper.cpp` | 换版本时外部 dump `.text` |
+
+全部用 `/MT` 静态链接 CRT，`/O2 /std:c++17 /W4`，产物自包含。
+
+**手动编译 DLL**（不想用 `build.bat` 时，先在 “x64 Native Tools Command Prompt” 里）：
+
+```
+cl /nologo /utf-8 /std:c++17 /EHsc /O2 /W4 /MT /DWIN32_LEAN_AND_MEAN /DUNICODE /D_UNICODE /LD ^
+   src\dll\dllmain.cpp src\dll\resolve.cpp src\dll\cast_open.cpp ^
+   src\common\log.cpp src\common\pattern.cpp ^
+   /Fe:build\CastSpellBy114.dll /link /OUT:build\CastSpellBy114.dll
+```
+
+> 注意：若游戏进程里已注入过同名 DLL，链接会因文件被占用而失败（LNK1104）。先关掉游戏或换输出名再编。
+
+## 目标样本（换版本必须全部重新核对地址）
 
 - `C:\Games\Capybara Paradise Classic\_classic_era_\WowClassic.exe`
 - 版本 `1.14.2.42597`（`wow_classic_era`），x86-64
 - SHA256 `608161AE6A6379795578A5323989A7BF3EEF5944DED899578879438A2A9A0170`
 
+所有地址常量集中在 `src/dll/offsets.h`，换客户端版本需用 `dumper.exe` 重新 dump `.text`
+并离线核对（`0x168D600` 门、`0x2CBCF40`/`0x2CBCF4C` 污染全局、施法表项等）。
+
+## 工程结构
+
+```
+src/
+  common/   log（日志）、pattern（特征码扫描，保留）
+  dll/      offsets.h（地址常量）、resolve（运行时解析 + .text dump）、
+            cast_open（抑制线程）、dllmain（注入入口）
+  injector/ injector（远程 LoadLibrary 注入）、dumper（外部读 .text）
+build.bat   MSVC x64 构建（静态链接），产物在 build/
+inject.ps1 / inject.bat   一键：自动找进程并注入
+docs/       逆向与实现方案详述（含反作弊章节）
+```
+
 ## 约束
 
 - **只改内存，不改磁盘文件。** exe 带 Authenticode 签名、代码段加壳，改文件会破坏签名且无意义。
-- **不触碰反作弊。** `raven_keyguard` 相关事项见文档第 9 章，协商放行前不做任何注入。
-- 插件侧遵循 1.12 客户端约定（Lua 5.0、TOC `Interface: 11200`、禁 `#` 长度运算符等），见主仓库 `.cursor` 规则。
+- **反作弊**：相关事项见 `docs/` 第 9 章，按约定由客户端团队处理放行；本 DLL 不碰反作弊模块。
