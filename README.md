@@ -6,9 +6,7 @@
 
 ## 演示
 
-<video src="https://github.com/sss-tw/CastSpellBy114/raw/main/demo.mp4" controls muted width="720"></video>
-
-> 若上方播放器未显示（取决于浏览器/渲染环境），点此直接观看：[demo.mp4](https://github.com/sss-tw/CastSpellBy114/raw/main/demo.mp4)
+https://github.com/user-attachments/assets/b0f2a55c-1666-4c73-b73d-05bb27a0ccc4
 
 ## 原理（一句话）
 
