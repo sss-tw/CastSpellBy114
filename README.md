@@ -59,11 +59,18 @@ je  ALLOW                  ; 等于 0（干净）直接放行
 ```
 手输 `/run` 会弹"自定义脚本"确认框，点**是**；**插件里直接调不弹框**。
 
+### 停止
+
+**双击 `stop.bat`**（或 `stop.ps1`）：先结束守护进程，再从游戏进程卸载 DLL——抑制线程停掉、
+客户端恢复原 taint 保护。也可以直接关掉 `watch.bat` 窗口停守护，但那不会卸载已注入的 DLL
+（效果保留到游戏关闭）。
+
 手动命令等价于：
 
 ```
-build\injector.exe --watch build\CastSpellBy114.dll        # 守护模式
-build\injector.exe build\CastSpellBy114.dll [游戏pid]      # 一次性（不给 pid 则自动找本体）
+build\injector.exe --watch  build\CastSpellBy114.dll       # 守护模式
+build\injector.exe          build\CastSpellBy114.dll [pid] # 一次性（不给 pid 则自动找本体）
+build\injector.exe --unload CastSpellBy114.dll             # 从游戏进程卸载 DLL
 ```
 
 ### 必须知道的点
@@ -123,10 +130,11 @@ src/
   common/   log（日志）、pattern（特征码扫描，保留）
   dll/      offsets.h（地址常量）、resolve（运行时解析 + .text dump）、
             cast_open（抑制线程）、dllmain（注入入口）
-  injector/ injector（远程 LoadLibrary 注入，支持 --watch 守护模式）、dumper（外部读 .text）
+  injector/ injector（注入，支持 --watch 守护 / --unload 卸载）、dumper（外部读 .text）
 build.bat   MSVC x64 构建（静态链接），产物在 build/
 watch.ps1 / watch.bat     守护模式：常驻，检测到游戏进程自动注入（推荐）
 inject.ps1 / inject.bat   一次性：自动找进程并注入一次
+stop.ps1  / stop.bat      停止守护进程并从游戏卸载 DLL
 docs/       逆向与实现方案详述（含反作弊章节）
 ```
 

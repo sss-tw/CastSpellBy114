@@ -6,6 +6,7 @@
 //   injector.exe [dll] [pid]      一次性：注入一次就退出（不给 pid 则自动找游戏本体）
 //   injector.exe --watch [dll]    守护模式：常驻后台，检测到游戏进程即自动注入，
 //                                  游戏退出再启动会自动再注入；不重复注入同一进程
+//   injector.exe --unload [dll]   从游戏进程卸载 DLL（停止抑制线程、恢复原保护）
 //
 // 本机有两个同名 WowClassic.exe（游戏本体 `_classic_era_\` 与启动器 relay `.capy\relay\`），
 // 按可执行文件完整路径区分，只认本体。
@@ -94,6 +95,66 @@ bool InjectLoadLibrary(DWORD pid, const std::wstring& dll_path) {
     return ok;
 }
 
+// 在目标进程里找已加载模块（按基名，如 "CastSpellBy114.dll"）的句柄。
+HMODULE FindRemoteModule(DWORD pid, const wchar_t* mod_name) {
+    HANDLE snap = CreateToolhelp32Snapshot(
+        TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (snap == INVALID_HANDLE_VALUE) return nullptr;
+    MODULEENTRY32W me{};
+    me.dwSize = sizeof(me);
+    HMODULE h = nullptr;
+    if (Module32FirstW(snap, &me)) {
+        do {
+            if (_wcsicmp(me.szModule, mod_name) == 0) {
+                h = me.hModule;
+                break;
+            }
+        } while (Module32NextW(snap, &me));
+    }
+    CloseHandle(snap);
+    return h;
+}
+
+// 从目标进程远程 FreeLibrary 卸载 DLL（循环到完全卸载，兼容多次注入的引用计数）。
+// DLL 的 DLL_PROCESS_DETACH 会停掉抑制线程、恢复原 taint 保护。
+bool UnloadFromProcess(DWORD pid, const std::wstring& mod_name) {
+    if (!FindRemoteModule(pid, mod_name.c_str())) {
+        wprintf(L"进程 pid=%lu 里未找到 %s（可能未注入）\n", pid, mod_name.c_str());
+        return false;
+    }
+    HANDLE proc = OpenProcess(
+        PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
+            PROCESS_VM_READ | PROCESS_VM_WRITE,
+        FALSE, pid);
+    if (!proc) {
+        wprintf(L"OpenProcess 失败 err=%lu\n", GetLastError());
+        return false;
+    }
+    auto freelib = reinterpret_cast<LPTHREAD_START_ROUTINE>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "FreeLibrary"));
+    bool gone = false;
+    for (int i = 0; i < 8; ++i) {
+        HMODULE hmod = FindRemoteModule(pid, mod_name.c_str());
+        if (!hmod) { gone = true; break; }
+        HANDLE th = CreateRemoteThread(proc, nullptr, 0, freelib, hmod, 0, nullptr);
+        if (!th) {
+            wprintf(L"CreateRemoteThread 失败 err=%lu\n", GetLastError());
+            break;
+        }
+        WaitForSingleObject(th, 10000);
+        CloseHandle(th);
+    }
+    CloseHandle(proc);
+    wprintf(gone ? L"已从 pid=%lu 卸载 %s\n" : L"卸载未完成（%s 仍在）\n",
+            pid, mod_name.c_str());
+    return gone;
+}
+
+std::wstring BaseName(const std::wstring& path) {
+    size_t pos = path.find_last_of(L"\\/");
+    return pos == std::wstring::npos ? path : path.substr(pos + 1);
+}
+
 std::wstring AbsolutePath(const std::wstring& p) {
     wchar_t full[MAX_PATH];
     DWORD n = GetFullPathNameW(p.c_str(), MAX_PATH, full, nullptr);
@@ -145,14 +206,19 @@ int wmain(int argc, wchar_t** argv) {
 
     std::wstring dll = L"CastSpellBy114.dll";
     bool watch = false;
+    bool unload = false;
     DWORD pid = 0;
 
-    // 解析参数：--watch/-w 任意位置；其余按位置 [dll] [pid]。
+    // 解析参数：--watch/-w、--unload/-u 任意位置；其余按位置 [dll] [pid]。
     int positional = 0;
     for (int i = 1; i < argc; ++i) {
         const std::wstring a = argv[i];
         if (a == L"--watch" || a == L"-w") {
             watch = true;
+            continue;
+        }
+        if (a == L"--unload" || a == L"-u") {
+            unload = true;
             continue;
         }
         ++positional;
@@ -163,6 +229,17 @@ int wmain(int argc, wchar_t** argv) {
             unsigned long v = wcstoul(a.c_str(), &end, 10);
             if (end && *end == 0 && v != 0) pid = v;
         }
+    }
+
+    if (unload) {
+        // 卸载只需模块基名（DLL 在内存里，磁盘文件可不存在）。
+        const std::wstring mod_name = BaseName(dll);
+        if (!pid) pid = FindGameProcess();
+        if (!pid) {
+            wprintf(L"未找到游戏本体 WowClassic.exe\n");
+            return 3;
+        }
+        return UnloadFromProcess(pid, mod_name) ? 0 : 1;
     }
 
     dll = AbsolutePath(dll);
