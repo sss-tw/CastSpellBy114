@@ -1,4 +1,4 @@
-﻿# 一键注入 castopen20.dll 到正在运行的游戏进程。
+﻿# 一键注入 CastSpellBy114.dll 到正在运行的游戏进程（一次性）。
 # 用法：进到游戏里（站在世界里），右键本文件“用 PowerShell 运行”，或在终端执行：
 #   powershell -ExecutionPolicy Bypass -File inject.ps1
 $ErrorActionPreference = "Stop"

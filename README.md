@@ -39,25 +39,36 @@ je  ALLOW                  ; 等于 0（干净）直接放行
 
 ## 用法
 
-需要两个产物（在 `build/`）：`CastSpellBy114.dll` 和 `injector.exe`。
+需要两个产物（在 `build/`）：`CastSpellBy114.dll` 和 `injector.exe`。两种用法二选一：
 
-1. **先进游戏**，进到角色所在的世界里（不是登录/角色界面）。
-2. **双击 `inject.bat`**（或右键 `inject.ps1` → 用 PowerShell 运行）。脚本会自动找到游戏本体进程并注入。
-3. 游戏里测：
-   ```
-   /run CastSpellByName("霜甲术")
-   ```
-   手输 `/run` 会弹"自定义脚本"确认框，点**是**；**插件里直接调不弹框**。
+### 方式一：守护模式（推荐，省心）
+
+**双击 `watch.bat`**（或右键 `watch.ps1` → 用 PowerShell 运行），挂着那个窗口即可。它常驻后台，
+每 2 秒扫描一次，**检测到游戏本体进程就自动注入**；游戏退出再启动会**自动再注入**，不用每次手动跑。
+关掉窗口即停止守护。
+
+### 方式二：一次性注入
+
+1. 先进游戏（进到世界里）。
+2. **双击 `inject.bat`**（或右键 `inject.ps1`）。脚本找到游戏本体进程并注入一次。
+3. 每次重启游戏都要再跑一次。
+
+注入后游戏里测：
+```
+/run CastSpellByName("霜甲术")
+```
+手输 `/run` 会弹"自定义脚本"确认框，点**是**；**插件里直接调不弹框**。
 
 手动命令等价于：
 
 ```
-build\injector.exe build\CastSpellBy114.dll <游戏pid>
+build\injector.exe --watch build\CastSpellBy114.dll        # 守护模式
+build\injector.exe build\CastSpellBy114.dll [游戏pid]      # 一次性（不给 pid 则自动找本体）
 ```
 
 ### 必须知道的点
 
-- **每次重启游戏都要重新注入一次**。DLL 不持久，进程结束即失效，重进世界后再跑一次 `inject.bat`。
+- 守护模式下 DLL 仍不持久（只在游戏进程内存里）；但守护进程会在每次游戏启动时自动补注入，所以感知不到。
 - **对插件透明**：无需改任何插件，插件里原样 `CastSpellByName("...")` 即可施法。
 - **会占一个 CPU 核**：抑制线程紧循环按住 `0x2CBCF40`，这是当前方案的代价。
 - 脚本只认游戏本体 `_classic_era_\WowClassic.exe`，自动排除启动器 relay 同名进程。
@@ -112,9 +123,10 @@ src/
   common/   log（日志）、pattern（特征码扫描，保留）
   dll/      offsets.h（地址常量）、resolve（运行时解析 + .text dump）、
             cast_open（抑制线程）、dllmain（注入入口）
-  injector/ injector（远程 LoadLibrary 注入）、dumper（外部读 .text）
+  injector/ injector（远程 LoadLibrary 注入，支持 --watch 守护模式）、dumper（外部读 .text）
 build.bat   MSVC x64 构建（静态链接），产物在 build/
-inject.ps1 / inject.bat   一键：自动找进程并注入
+watch.ps1 / watch.bat     守护模式：常驻，检测到游戏进程自动注入（推荐）
+inject.ps1 / inject.bat   一次性：自动找进程并注入一次
 docs/       逆向与实现方案详述（含反作弊章节）
 ```
 

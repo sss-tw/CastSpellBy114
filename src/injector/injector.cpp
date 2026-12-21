@@ -1,17 +1,30 @@
-// injector.exe —— 把 castopen.dll 注入运行中的 WowClassic.exe。
+// injector.exe —— 把 CastSpellBy114.dll 注入运行中的 WowClassic.exe（游戏本体）。
 //
 // 方式：在目标进程里远程 LoadLibraryW(dll 路径)。不往游戏目录放任何文件。
-// 注意（见 docs 方案第 6.2 章）：要在客户端进入登录/角色界面、
-// 壳已解密且 FrameScript 就绪之后再注入。
+//
+// 用法：
+//   injector.exe [dll] [pid]      一次性：注入一次就退出（不给 pid 则自动找游戏本体）
+//   injector.exe --watch [dll]    守护模式：常驻后台，检测到游戏进程即自动注入，
+//                                  游戏退出再启动会自动再注入；不重复注入同一进程
+//
+// 本机有两个同名 WowClassic.exe（游戏本体 `_classic_era_\` 与启动器 relay `.capy\relay\`），
+// 按可执行文件完整路径区分，只认本体。
 #include <windows.h>
 #include <tlhelp32.h>
 
+#include <clocale>
 #include <cstdio>
 #include <string>
 
 namespace {
 
-DWORD FindProcess(const wchar_t* exe_name) {
+std::wstring ToLower(std::wstring s) {
+    for (auto& c : s) c = towlower(c);
+    return s;
+}
+
+// 找游戏本体 WowClassic.exe 的 pid：可执行路径含 "_classic_era_" 且不含 "relay"。
+DWORD FindGameProcess() {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return 0;
     PROCESSENTRY32W pe{};
@@ -19,10 +32,21 @@ DWORD FindProcess(const wchar_t* exe_name) {
     DWORD pid = 0;
     if (Process32FirstW(snap, &pe)) {
         do {
-            if (_wcsicmp(pe.szExeFile, exe_name) == 0) {
-                pid = pe.th32ProcessID;
-                break;
+            if (_wcsicmp(pe.szExeFile, L"WowClassic.exe") != 0) continue;
+            HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                                   pe.th32ProcessID);
+            if (!h) continue;
+            wchar_t path[MAX_PATH];
+            DWORD sz = MAX_PATH;
+            if (QueryFullProcessImageNameW(h, 0, path, &sz)) {
+                const std::wstring low = ToLower(std::wstring(path, sz));
+                if (low.find(L"_classic_era_") != std::wstring::npos &&
+                    low.find(L"relay") == std::wstring::npos) {
+                    pid = pe.th32ProcessID;
+                }
             }
+            CloseHandle(h);
+            if (pid) break;
         } while (Process32NextW(snap, &pe));
     }
     CloseHandle(snap);
@@ -76,23 +100,69 @@ std::wstring AbsolutePath(const std::wstring& p) {
     return n ? std::wstring(full, n) : p;
 }
 
+const wchar_t* NowStr() {
+    static wchar_t buf[16];
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    swprintf(buf, 16, L"%02d:%02d:%02d", t.wHour, t.wMinute, t.wSecond);
+    return buf;
+}
+
+// 守护模式：常驻扫描，发现游戏本体即注入，不重复注入同一进程。
+int RunWatch(const std::wstring& dll) {
+    wprintf(L"守护模式启动：每 2 秒扫描游戏本体，发现即注入。按 Ctrl+C 退出。\n");
+    wprintf(L"DLL   %s\n\n", dll.c_str());
+    DWORD injected = 0;  // 已注入的 pid；0 表示当前无已注入进程
+    for (;;) {
+        const DWORD pid = FindGameProcess();
+        if (pid == 0) {
+            if (injected) {
+                wprintf(L"[%s] 游戏进程已退出，等待下次启动…\n", NowStr());
+                injected = 0;
+            }
+        } else if (pid != injected) {
+            wprintf(L"[%s] 发现游戏本体 pid=%lu，等待其加载后注入…\n", NowStr(), pid);
+            Sleep(3000);  // 让壳/模块初始化稳定
+            if (FindGameProcess() == pid) {  // 确认还在
+                if (InjectLoadLibrary(pid, dll)) {
+                    injected = pid;
+                    wprintf(L"[%s] → 已注入 pid=%lu（该进程存活期间不再重复）\n\n",
+                            NowStr(), pid);
+                } else {
+                    wprintf(L"[%s] → 注入失败，下轮重试\n\n", NowStr());
+                }
+            }
+        }
+        Sleep(2000);
+    }
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    // 用法：injector.exe [dll] [WowClassic.exe | <pid>]
-    // 第 2 参数为纯数字时当作 pid（本机有游戏进程 + 启动器 relay 两个同名进程，
-    // 必须用 pid 精确指定游戏那个）。
-    const wchar_t* target = L"WowClassic.exe";
-    std::wstring dll = L"castopen.dll";
+    setlocale(LC_ALL, ".UTF-8");          // 让 wprintf 的中文按 UTF-8 输出
+    setvbuf(stdout, nullptr, _IONBF, 0);  // 守护模式实时输出，不被缓冲吞掉
+
+    std::wstring dll = L"CastSpellBy114.dll";
+    bool watch = false;
     DWORD pid = 0;
-    if (argc >= 2) dll = argv[1];
-    if (argc >= 3) {
-        wchar_t* end = nullptr;
-        unsigned long v = wcstoul(argv[2], &end, 10);
-        if (end && *end == 0 && v != 0)
-            pid = v;
-        else
-            target = argv[2];
+
+    // 解析参数：--watch/-w 任意位置；其余按位置 [dll] [pid]。
+    int positional = 0;
+    for (int i = 1; i < argc; ++i) {
+        const std::wstring a = argv[i];
+        if (a == L"--watch" || a == L"-w") {
+            watch = true;
+            continue;
+        }
+        ++positional;
+        if (positional == 1) {
+            dll = a;
+        } else if (positional == 2) {
+            wchar_t* end = nullptr;
+            unsigned long v = wcstoul(a.c_str(), &end, 10);
+            if (end && *end == 0 && v != 0) pid = v;
+        }
     }
 
     dll = AbsolutePath(dll);
@@ -101,9 +171,11 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
 
-    if (!pid) pid = FindProcess(target);
+    if (watch) return RunWatch(dll);
+
+    if (!pid) pid = FindGameProcess();
     if (!pid) {
-        wprintf(L"未找到进程 %s，请先启动并进到登录/角色界面\n", target);
+        wprintf(L"未找到游戏本体 WowClassic.exe，请先启动客户端\n");
         return 3;
     }
     wprintf(L"目标 pid=%lu\nDLL   %s\n", pid, dll.c_str());
